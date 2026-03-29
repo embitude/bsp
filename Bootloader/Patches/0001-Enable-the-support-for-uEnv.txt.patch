@@ -1,0 +1,172 @@
+From e96104b67b04a3248df34151e1231fd0b69ffe4f Mon Sep 17 00:00:00 2001
+From: Embitude Trainings <info@embitude.in>
+Date: Sun, 26 Oct 2025 23:48:30 +0530
+Subject: [PATCH] Enable the support for uEnv.txt
+
+---
+ configs/am335x_evm_defconfig      |  2 +-
+ include/configs/am335x_evm.h      | 25 ++++++++++++++--
+ include/configs/ti_armv7_common.h | 48 +++++++++++++++++++++++++++++++
+ include/env/ti/mmc.h              |  3 +-
+ 4 files changed, 74 insertions(+), 4 deletions(-)
+
+diff --git a/configs/am335x_evm_defconfig b/configs/am335x_evm_defconfig
+index cabc1814..e2638961 100644
+--- a/configs/am335x_evm_defconfig
++++ b/configs/am335x_evm_defconfig
+@@ -19,7 +19,7 @@ CONFIG_SPL_LOAD_FIT=y
+ CONFIG_SYS_BOOTM_LEN=0x1000000
+ CONFIG_DISTRO_DEFAULTS=y
+ CONFIG_OF_BOARD_SETUP=y
+-CONFIG_BOOTCOMMAND="run findfdt; run init_console; run finduuid; run distro_bootcmd"
++CONFIG_BOOTCOMMAND="run findfdt; run init_console; run envboot; run distro_bootcmd"
+ CONFIG_LOGLEVEL=3
+ CONFIG_SYS_CONSOLE_INFO_QUIET=y
+ CONFIG_ARCH_MISC_INIT=y
+diff --git a/include/configs/am335x_evm.h b/include/configs/am335x_evm.h
+index 67f46562..68e221d0 100644
+--- a/include/configs/am335x_evm.h
++++ b/include/configs/am335x_evm.h
+@@ -40,6 +40,20 @@
+ #define NANDARGS ""
+ #endif
+ 
++#define BOOTENV_DEV_LEGACY_MMC(devtypeu, devtypel, instance) \
++	"bootcmd_" #devtypel #instance "=" \
++	"gpio clear 56; " \
++	"gpio clear 55; " \
++	"gpio clear 54; " \
++	"gpio set 53; " \
++	"setenv devtype mmc; " \
++	"setenv mmcdev " #instance"; "\
++	"setenv bootpart " #instance":1 ; "\
++	"run boot\0"
++
++#define BOOTENV_DEV_NAME_LEGACY_MMC(devtypeu, devtypel, instance) \
++	#devtypel #instance " "
++
+ #define BOOTENV_DEV_NAND(devtypeu, devtypel, instance) \
+ 	"bootcmd_" #devtypel "=" \
+ 	"run nandboot\0"
+@@ -67,7 +81,9 @@
+ 
+ #define BOOT_TARGET_DEVICES(func) \
+ 	func(MMC, mmc, 0) \
++	func(LEGACY_MMC, legacy_mmc, 0) \
+ 	func(MMC, mmc, 1) \
++	func(LEGACY_MMC, legacy_mmc, 1) \
+ 	func(NAND, nand, 0) \
+ 	BOOT_TARGET_USB(func) \
+ 	BOOT_TARGET_PXE(func) \
+@@ -77,12 +93,16 @@
+ 
+ #ifndef CONFIG_SPL_BUILD
+ #include <env/ti/dfu.h>
++#include <env/ti/mmc.h>
+ 
+ #define CFG_EXTRA_ENV_SETTINGS \
+ 	DEFAULT_LINUX_BOOT_ENV \
++	DEFAULT_MMC_TI_ARGS \
++	"bootpart=0:2\0" \
++	"bootdir=/boot\0" \
++	"bootfile=zImage\0" \
+ 	"fdtfile=undefined\0" \
+-	"finduuid=part uuid mmc 0:2 uuid\0" \
+-	"console=ttyO0,115200n8\0" \
++	"console=ttyS0,115200n8\0" \
+ 	"partitions=" \
+ 		"uuid_disk=${uuid_gpt_disk};" \
+ 		"name=bootloader,start=384K,size=1792K," \
+@@ -151,6 +171,7 @@
+ 		"else " \
+ 			"setenv console ttyO0,115200n8;" \
+ 		"fi;\0" \
++	EEWIKI_BOOT \
+ 	NANDARGS \
+ 	NETARGS \
+ 	DFUARGS \
+diff --git a/include/configs/ti_armv7_common.h b/include/configs/ti_armv7_common.h
+index 3def7b10..e5f1c77c 100644
+--- a/include/configs/ti_armv7_common.h
++++ b/include/configs/ti_armv7_common.h
+@@ -82,6 +82,53 @@
+ /* As stated above, the following choices are optional. */
+ 
+ /* Console I/O Buffer Size */
++#define EEWIKI_BOOT \
++	"boot=${devtype} dev ${mmcdev}; " \
++		"if ${devtype} rescan; then " \
++			"gpio set 54;" \
++			"setenv bootpart ${mmcdev}:1; " \
++			"if test -e ${devtype} ${bootpart} /etc/fstab; then " \
++				"setenv mmcpart 1;" \
++			"fi; " \
++			"echo Checking for: /uEnv.txt ...;" \
++			"if test -e ${devtype} ${bootpart} /uEnv.txt; then " \
++				"if run loadbootenv; then " \
++					"gpio set 55;" \
++					"echo Loaded environment from /uEnv.txt;" \
++					"run importbootenv;" \
++				"fi;" \
++				"echo Checking if uenvcmd is set ...;" \
++				"if test -n ${uenvcmd}; then " \
++					"gpio set 56;" \
++					"echo Running uenvcmd ...;" \
++					"run uenvcmd;" \
++				"fi;" \
++			"fi; " \
++			"echo Checking for: /boot/uEnv.txt ...;" \
++			"for i in 1 2 3 4 5 6 7 ; do " \
++				"setenv mmcpart ${i};" \
++				"setenv bootpart ${mmcdev}:${mmcpart};" \
++				"if test -e ${devtype} ${bootpart} /boot/uEnv.txt; then " \
++					"gpio set 55;" \
++					"load ${devtype} ${bootpart} ${loadaddr} /boot/uEnv.txt;" \
++					"env import -t ${loadaddr} ${filesize};" \
++					"echo Loaded environment from /boot/uEnv.txt;" \
++					"if test -n ${dtb}; then " \
++						"echo debug: [dtb=${dtb}] ... ;" \
++						"setenv fdtfile ${dtb};" \
++						"echo Using: dtb=${fdtfile} ...;" \
++					"fi;" \
++					"echo Checking if uname_r is set in /boot/uEnv.txt...;" \
++					"if test -n ${uname_r}; then " \
++						"gpio set 56; " \
++						"setenv oldroot /dev/mmcblk${mmcdev}p${mmcpart};" \
++						"echo Running uname_boot ...;" \
++						"run uname_boot;" \
++					"fi;" \
++				"fi;" \
++			"done;" \
++		"fi;\0" \
++
+ /*
+  * When we have SPI, NOR or NAND flash we expect to be making use of
+  * mtdparts, both for ease of use in U-Boot and for passing information
+@@ -130,6 +177,7 @@
+ 
+ /* Generic Environment Variables */
+ 
++
+ #ifdef CONFIG_CMD_NET
+ #define NETARGS \
+ 	"static_ip=${ipaddr}:${serverip}:${gatewayip}:${netmask}:${hostname}" \
+diff --git a/include/env/ti/mmc.h b/include/env/ti/mmc.h
+index d07189ba..afda4cd0 100644
+--- a/include/env/ti/mmc.h
++++ b/include/env/ti/mmc.h
+@@ -20,9 +20,10 @@
+ 	"bootscript=echo Running bootscript from mmc${mmcdev} ...; " \
+ 		"source ${loadaddr}\0" \
+ 	"bootenvfile=uEnv.txt\0" \
++	"bootenv=uEnv.txt\0" \
+ 	"importbootenv=echo Importing environment from mmc${mmcdev} ...; " \
+ 		"env import -t ${loadaddr} ${filesize}\0" \
+-	"loadbootenv=fatload mmc ${mmcdev} ${loadaddr} ${bootenvfile}\0" \
++	"loadbootenv=load mmc ${mmcdev} ${loadaddr} ${bootenvfile}\0" \
+ 	"loadimage=load ${devtype} ${bootpart} ${loadaddr} ${bootdir}/${bootfile}\0" \
+ 	"loadfdt=load ${devtype} ${bootpart} ${fdtaddr} ${bootdir}/${fdtfile}\0" \
+ 	"envboot=mmc dev ${mmcdev}; " \
+-- 
+2.34.1
+
